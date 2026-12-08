@@ -10,6 +10,7 @@ if str(ROOT_PATH) not in sys.path:
     sys.path.insert(0, str(ROOT_PATH))
 
 from configs import config
+from database import database
 
 DEMO_MENU_ITEMS = [
     {"id": 1, "dish_name": "宫保鸡丁", "price": Decimal("28.00"), "description": "经典川菜，鸡肉丁配花生米，酸甜微辣，口感丰富", "category": "川菜", "spice_level": 2, "flavor": "酸甜微辣", "main_ingredients": "鸡胸肉,花生米,青椒,红椒,葱段", "cooking_method": "爆炒", "is_vegetarian": 0, "allergens": "花生,可能含有麸质", "is_available": 1, "is_featured": 1},
@@ -236,21 +237,17 @@ class MilvusMenuStore:
 
 
 def load_menu_items_from_mysql() -> list[dict[str, Any]]:
-    import pymysql
-    from pymysql.cursors import DictCursor
-
-    query = """
+    return database.fetch_all(
+        """
         SELECT id, dish_name, price, description, category, spice_level, flavor,
                main_ingredients, cooking_method, is_vegetarian, allergens,
                is_available, is_featured
         FROM menu_items
-        WHERE is_available = 1
+        WHERE is_available = :is_available
         ORDER BY id
-    """
-    with pymysql.connect(**config.MYSQL_CONFIG, cursorclass=DictCursor) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query)
-            return [dict(row) for row in cursor.fetchall()]
+        """,
+        {"is_available": 1},
+    )
 
 
 def json_default(value: Any):

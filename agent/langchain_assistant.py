@@ -1,81 +1,89 @@
 import json
 import os
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 import sys
 from typing import Any
+from urllib.parse import quote
 
 ROOT_PATH = Path(__file__).resolve().parent.parent
 if str(ROOT_PATH) not in sys.path:
     sys.path.insert(0, str(ROOT_PATH))
 
-import pymysql
 from dotenv import load_dotenv
 from langchain.tools import tool
 from pydantic import BaseModel, Field
-from pymysql.cursors import DictCursor
 
 from agent.milvus_data_sync import MilvusMenuStore
 from configs import config
+from database import database, mysql_connection
 
 load_dotenv(ROOT_PATH / ".env")
 agent = None
+_mcp_tools = None
 
-
-def normalize_value(value: Any):
-    if isinstance(value, Decimal):
-        return float(value)
-    if isinstance(value, datetime):
-        return value.strftime("%Y-%m-%d %H:%M:%S")
-    return value
-
-
-def normalize_row(row: dict[str, Any]) -> dict[str, Any]:
-    return {key: normalize_value(value) for key, value in row.items()}
-
-
-def mysql_connection():
-    return pymysql.connect(**config.MYSQL_CONFIG, cursorclass=DictCursor)
+RESTAURANT = {
+    "name": "中财国际餐厅",
+    "address": "上海黄浦区人民广场中财国际",
+    "phone": "021-12345678",
+}
 
 
 @tool
 def search_featured_dish() -> list[dict[str, Any]]:
-    """搜索餐厅当前供应的特色菜。"""
-    query = """
+    """使用 SQLAlchemy 查询餐厅当前供应的特色菜。"""
+    return database.fetch_all(
+        """
         SELECT id, dish_name, price, description, category, spice_level,
-               flavor, main_ingredients, cooking_method, is_vegetarian, allergens
+               flavor, main_ingredients, cooking_method, is_vegetarian,
+               allergens, is_featured, is_available
         FROM menu_items
-        WHERE is_featured = 1 AND is_available = 1
+        WHERE is_featured = :is_featured AND is_available = :is_available
         ORDER BY id
-    """
-    with mysql_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query)
-            return [normalize_row(row) for row in cursor.fetchall()]
+        """,
+        {"is_featured": 1, "is_available": 1},
+    )
 
 
 @tool
 def search_main_dishes() -> list[dict[str, Any]]:
-    """搜索餐厅当前供应的非素食主菜。"""
-    query = """
+    """使用 SQLAlchemy 查询餐厅当前供应的非素食主菜。"""
+    return database.fetch_all(
+        """
         SELECT id, dish_name, price, description, category, spice_level,
-               flavor, main_ingredients, cooking_method, is_vegetarian, allergens
+               flavor, main_ingredients, cooking_method, is_vegetarian,
+               allergens, is_featured, is_available
         FROM menu_items
-        WHERE is_available = 1 AND is_vegetarian = 0
+        WHERE is_available = :is_available AND is_vegetarian = :is_vegetarian
         ORDER BY is_featured DESC, id
-    """
-    with mysql_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query)
-            return [normalize_row(row) for row in cursor.fetchall()]
+        """,
+        {"is_available": 1, "is_vegetarian": 0},
+    )
 
 
 @tool
 def user_flavor_search(user_query: str) -> list[dict[str, Any]]:
-    """根据用户的口味、食材、辣度或饮食偏好检索相似菜品。"""
+    """根据用户口味、食材、辣度或饮食偏好检索相似菜品。"""
     store = MilvusMenuStore()
     return store.search(user_query, limit=5)
+
+
+def restaurant_location_data() -> dict[str, str]:
+    address = RESTAURANT["address"]
+    marker_url = (
+        "https://uri.amap.com/marker"
+        f"?name={quote(RESTAURANT['name'])}&address={quote(address)}"
+    )
+    return {
+        **RESTAURANT,
+        "map_url": marker_url,
+    }
+
+
+@tool
+def get_restaurant_location() -> dict[str, str]:
+    """返回餐厅名称、地址、电话和高德地图定位链接。"""
+    return restaurant_location_data()
 
 
 class ReservationToolArgsInfo(BaseModel):
@@ -96,7 +104,7 @@ def make_reservation(
     main_dish_preference: str,
     other_comments: str,
 ) -> dict[str, Any]:
-    """在用户确认全部预订信息后写入预订单。"""
+    """在用户确认全部预订信息后，通过 SQLAlchemy 事务写入预订单。"""
     if num_people <= 0:
         raise ValueError("预约总人数必须大于 0")
     if num_children < 0 or num_children > num_people:
@@ -114,33 +122,49 @@ def make_reservation(
     if parsed_time <= datetime.now():
         raise ValueError("到达时间必须晚于当前时间")
 
-    query = """
+    result = database.execute_insert(
+        """
         INSERT INTO reservation_order
         (num_people, num_children, arrival_time, seat_preference,
          main_dish_preference, other_comments)
-        VALUES (%s, %s, %s, %s, %s, %s)
-    """
-    with mysql_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                query,
-                (
-                    num_people,
-                    num_children,
-                    parsed_time,
-                    seat_preference,
-                    main_dish_preference,
-                    other_comments,
-                ),
-            )
-            reservation_id = cursor.lastrowid
-        connection.commit()
+        VALUES
+        (:num_people, :num_children, :arrival_time, :seat_preference,
+         :main_dish_preference, :other_comments)
+        """,
+        {
+            "num_people": num_people,
+            "num_children": num_children,
+            "arrival_time": parsed_time,
+            "seat_preference": seat_preference,
+            "main_dish_preference": main_dish_preference,
+            "other_comments": other_comments,
+        },
+    )
     return {
         "success": True,
-        "reservation_id": reservation_id,
+        "reservation_id": result["lastrowid"],
         "arrival_time": parsed_time.strftime("%Y-%m-%d %H:%M"),
-        "message": "预订信息已写入数据库，请再次向用户确认预订编号和到店时间。",
+        "message": "预订信息已通过 SQLAlchemy 写入数据库。",
     }
+
+
+async def get_amap_mcp_tools():
+    global _mcp_tools
+    if not config.AMAP_MCP_URL:
+        return []
+    if _mcp_tools is None:
+        from langchain_mcp_adapters.client import MultiServerMCPClient
+
+        client = MultiServerMCPClient(
+            {
+                "amap_map": {
+                    "transport": config.AMAP_MCP_TRANSPORT,
+                    "url": config.AMAP_MCP_URL,
+                }
+            }
+        )
+        _mcp_tools = await client.get_tools()
+    return _mcp_tools
 
 
 async def get_agent():
@@ -158,21 +182,14 @@ async def get_agent():
     model = init_chat_model(**model_kwargs)
 
     system_prompt = (ROOT_PATH / "agent" / "prompt" / "system_prompt.txt").read_text(encoding="utf-8")
-    tools = [search_featured_dish, search_main_dishes, user_flavor_search, make_reservation]
-
-    mcp_url = os.getenv("AMAP_MCP_URL")
-    if mcp_url:
-        from langchain_mcp_adapters.client import MultiServerMCPClient
-
-        mcp_client = MultiServerMCPClient(
-            {
-                "amap_map": {
-                    "transport": "sse",
-                    "url": mcp_url,
-                }
-            }
-        )
-        tools.extend(await mcp_client.get_tools())
+    tools = [
+        search_featured_dish,
+        search_main_dishes,
+        user_flavor_search,
+        get_restaurant_location,
+        make_reservation,
+    ]
+    tools.extend(await get_amap_mcp_tools())
 
     agent = create_agent(
         model=model,
@@ -201,10 +218,10 @@ async def assistant_query(user_query: str, thread_id: str = "session_001"):
     from langchain_core.messages import ToolMessage
 
     current_agent = await get_agent()
-    current_date = datetime.now().strftime("%Y-%m-%d")
+    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     time_prompt = {
         "role": "system",
-        "content": f"当前日期为：{current_date}。预订时间不得早于当前时间。",
+        "content": f"当前时间为：{current_time}。预订时间不得早于当前时间。",
     }
     run_config = {"configurable": {"thread_id": thread_id}}
     async for chunk in current_agent.astream(
@@ -223,4 +240,4 @@ async def assistant_query(user_query: str, thread_id: str = "session_001"):
 
 if __name__ == "__main__":
     result = user_flavor_search.invoke({"user_query": "我想吃麻辣的菜"})
-    print(json.dumps(result, ensure_ascii=False, default=normalize_value))
+    print(json.dumps(result, ensure_ascii=False))

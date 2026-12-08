@@ -26,6 +26,10 @@ MYSQL_CONFIG = {
     "charset": os.getenv("MYSQL_CHARSET", "utf8mb4"),
 }
 
+MYSQL_POOL_SIZE = env_int("MYSQL_POOL_SIZE", 5)
+MYSQL_MAX_OVERFLOW = env_int("MYSQL_MAX_OVERFLOW", 10)
+MYSQL_POOL_RECYCLE = env_int("MYSQL_POOL_RECYCLE", 1800)
+
 MILVUS_CONFIG = {
     "uri": os.getenv("MILVUS_URL", "http://localhost:19530"),
     "token": os.getenv("MILVUS_TOKEN", ""),
@@ -42,6 +46,8 @@ EMBEDDING_DEVICE = os.getenv("EMBEDDING_DEVICE", "cpu")
 
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL")
+AMAP_MCP_URL = os.getenv("AMAP_MCP_URL", "")
+AMAP_MCP_TRANSPORT = os.getenv("AMAP_MCP_TRANSPORT", "streamable-http")
 
 REDIS_CONFIG = {
     "host": os.getenv("REDIS_HOST", "localhost"),
