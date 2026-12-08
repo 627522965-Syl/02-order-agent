@@ -5,8 +5,9 @@ from pydantic import BaseModel, Field
 
 from agent.langchain_assistant import assistant_query, restaurant_location_data
 from database import database
+from services.delivery import get_delivery_service
 
-app = FastAPI(title="中财国际餐厅点餐助手", version="1.1.0")
+app = FastAPI(title="中财国际餐厅点餐助手", version="1.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
@@ -60,6 +61,21 @@ class ReservationListResponse(BaseModel):
     count: int
 
 
+class DeliveryRequest(BaseModel):
+    address: str = Field(min_length=1)
+    travel_mode: str = Field(default="2", description="1 骑行，2 驾车，3 直线距离")
+
+
+class DeliveryResponse(BaseModel):
+    success: bool
+    address: str | None = None
+    distance_km: float | None = None
+    duration_min: int | None = None
+    in_range: bool | None = None
+    travel_mode: str | None = None
+    message: str
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -77,6 +93,26 @@ def menu_list():
         ORDER BY category, dish_name
         """,
         {"is_available": 1},
+    )
+    return MenuListResponse(
+        success=True,
+        menu_items=[MenuItem(**row) for row in rows],
+        count=len(rows),
+    )
+
+
+@app.get("/menu/featured", response_model=MenuListResponse)
+def featured_menu():
+    rows = database.fetch_all(
+        """
+        SELECT id, dish_name, price, description, category, spice_level,
+               flavor, main_ingredients, cooking_method, is_vegetarian,
+               allergens, is_featured, is_available
+        FROM menu_items
+        WHERE is_available = :is_available AND is_featured = :is_featured
+        ORDER BY id
+        """,
+        {"is_available": 1, "is_featured": 1},
     )
     return MenuListResponse(
         success=True,
@@ -107,6 +143,12 @@ def reservation_list(limit: int = Query(default=10, ge=1, le=100)):
 @app.get("/restaurant/location")
 def restaurant_location():
     return restaurant_location_data()
+
+
+@app.post("/api/delivery", response_model=DeliveryResponse, response_model_exclude_none=True)
+@app.post("/delivery", response_model=DeliveryResponse, include_in_schema=False, response_model_exclude_none=True)
+async def delivery_endpoint(request: DeliveryRequest):
+    return await get_delivery_service().check_delivery(request.address, request.travel_mode)
 
 
 @app.post("/chat")

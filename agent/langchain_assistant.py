@@ -1,5 +1,4 @@
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -14,18 +13,19 @@ from dotenv import load_dotenv
 from langchain.tools import tool
 from pydantic import BaseModel, Field
 
+from agent.amap_tools import get_amap_mcp_tools
 from agent.milvus_data_sync import MilvusMenuStore
 from configs import config
 from database import database, mysql_connection
+from services.delivery import get_delivery_service
 
 load_dotenv(ROOT_PATH / ".env")
 agent = None
-_mcp_tools = None
 
 RESTAURANT = {
-    "name": "中财国际餐厅",
-    "address": "上海黄浦区人民广场中财国际",
-    "phone": "021-12345678",
+    "name": config.RESTAURANT_NAME,
+    "address": config.RESTAURANT_ADDRESS,
+    "phone": config.RESTAURANT_PHONE,
 }
 
 
@@ -84,6 +84,12 @@ def restaurant_location_data() -> dict[str, str]:
 def get_restaurant_location() -> dict[str, str]:
     """返回餐厅名称、地址、电话和高德地图定位链接。"""
     return restaurant_location_data()
+
+
+@tool
+async def check_delivery_range(address: str, travel_mode: str = "2") -> dict[str, Any]:
+    """判断目标地址是否在配送范围内：1 骑行，2 驾车，3 直线距离。"""
+    return await get_delivery_service().check_delivery(address, travel_mode)
 
 
 class ReservationToolArgsInfo(BaseModel):
@@ -148,25 +154,6 @@ def make_reservation(
     }
 
 
-async def get_amap_mcp_tools():
-    global _mcp_tools
-    if not config.AMAP_MCP_URL:
-        return []
-    if _mcp_tools is None:
-        from langchain_mcp_adapters.client import MultiServerMCPClient
-
-        client = MultiServerMCPClient(
-            {
-                "amap_map": {
-                    "transport": config.AMAP_MCP_TRANSPORT,
-                    "url": config.AMAP_MCP_URL,
-                }
-            }
-        )
-        _mcp_tools = await client.get_tools()
-    return _mcp_tools
-
-
 async def get_agent():
     global agent
     if agent is not None:
@@ -187,6 +174,7 @@ async def get_agent():
         search_main_dishes,
         user_flavor_search,
         get_restaurant_location,
+        check_delivery_range,
         make_reservation,
     ]
     tools.extend(await get_amap_mcp_tools())
